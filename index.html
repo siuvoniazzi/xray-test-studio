@@ -1354,12 +1354,13 @@
       return s;
     }
 
-    function buildXrayCsv(tests, config) {
-      const delim = config.csvDelimiter || ',';
-      const listDelim = config.listDelimiter || ';';
-      const labelRep = config.labelSpaceReplacement;
-      const h = config.headers || {};
-      const stepCols = getVisibleStepColumns(config);
+    function buildXrayCsv(tests, config, project = null) {
+      const eff = project ? getEffectiveConfig(config, project) : config;
+      const delim = eff.csvDelimiter || ',';
+      const listDelim = eff.listDelimiter || ';';
+      const labelRep = eff.labelSpaceReplacement;
+      const h = eff.headers || {};
+      const stepCols = getVisibleStepColumns(eff);
 
       const headerRow = [
         h.tcid || 'TCID',
@@ -1375,16 +1376,16 @@
       ];
 
       const lines = [headerRow.map(cell => csvCell(cell, delim)).join(delim)];
-      const compCanonicalMap = buildComponentCanonicalMap(tests, config);
+      const compCanonicalMap = buildComponentCanonicalMap(tests, eff);
 
       tests.forEach(t => {
         const steps = (t.steps && t.steps.length > 0) ? t.steps : [{ action: '', data: '', expected: '' }];
         const rawLabels = (t.labels || [])
-          .map(l => (labelRep === '_' || labelRep === '-') ? sanitizeLabel(l, labelRep, !!config.labelAsciiOnly) : l)
+          .map(l => (labelRep === '_' || labelRep === '-') ? sanitizeLabel(l, labelRep, !!eff.labelAsciiOnly) : l)
           .filter(Boolean);
         const labelsList = dedupeStrings(rawLabels);
         const compList = dedupeStrings(
-          (t.components || []).map(c => canonicalizeComponent(c, config, compCanonicalMap)).filter(Boolean)
+          (t.components || []).map(c => canonicalizeComponent(c, eff, compCanonicalMap)).filter(Boolean)
         );
         const labelsStr = formatMultiValue(labelsList, listDelim);
         const compStr = formatMultiValue(compList, listDelim);
@@ -1395,8 +1396,8 @@
             csvCell(t.id, delim),
             csvCell(isFirst ? sanitizeSummary(t.summary || '') : '', delim),
             csvCell(isFirst ? (t.description || '') : '', delim),
-            csvCell(isFirst ? (config.defaultTestType || 'Manual') : '', delim),
-            csvCell(isFirst ? getExportPriorityValue(t.priority, config) : '', delim),
+            csvCell(isFirst ? (eff.defaultTestType || 'Manual') : '', delim),
+            csvCell(isFirst ? getExportPriorityValue(t.priority, eff) : '', delim),
             csvCell(isFirst ? labelsStr : '', delim, isFirst && labelsList.length > 1),
             csvCell(isFirst ? compStr : '', delim, isFirst && compList.length > 1),
             csvCell(isFirst ? (t.requirement || '') : '', delim),
@@ -1408,6 +1409,186 @@
       });
 
       return lines.join('\n');
+    }
+
+    const XRAY_IMPORT_BASE_FIELDS = [
+      { key: 'tcid', label: 'TCID', defaultIncluded: true, locked: true, field: { group: 'Xray', id: '__xray_testId', type: 'string' } },
+      { key: 'summary', label: 'Test Summary', defaultIncluded: true, locked: true, field: { group: 'Native', id: 'summary', type: 'string' } },
+      { key: 'description', label: 'Description', defaultIncluded: true, field: { group: 'Native', id: 'description', type: 'string' } },
+      { key: 'testType', label: 'Test Type', defaultIncluded: true, field: { group: 'Xray', id: 'xray_testtype', type: 'string' } },
+      { key: 'priority', label: 'Priority', defaultIncluded: true, field: { group: 'Native', id: '__priority_name', type: 'string' } },
+      { key: 'labels', label: 'Labels', defaultIncluded: true, field: { group: 'Native', id: 'labels', type: 'array' } },
+      { key: 'components', label: 'Components', defaultIncluded: true, field: { group: 'Native', id: '__component_names', type: 'string' } },
+      { key: 'requirement', label: 'Requirement', defaultIncluded: false, customizable: true, field: { group: 'Links', id: 'link_tests', type: 'string' } },
+      { key: 'repoPath', label: 'Test Repository Path', defaultIncluded: false, customizable: true, field: { group: 'Xray', id: 'xray_test_repository_folder', type: 'string' } }
+    ];
+
+    const XRAY_IMPORT_STEP_FIELDS = {
+      action: { group: 'Xray Test Step Fields', id: '__xray_step_action', type: 'text' },
+      data: { group: 'Xray Test Step Fields', id: '__xray_step_data', type: 'text' },
+      expected: { group: 'Xray Test Step Fields', id: '__xray_step_result', type: 'text' }
+    };
+
+    function normalizeXrayImportConfig(raw) {
+      const defaultInclude = {
+        tcid: true,
+        summary: true,
+        description: true,
+        testType: true,
+        priority: true,
+        labels: true,
+        components: true,
+        requirement: false,
+        repoPath: false,
+        action: true,
+        data: true,
+        expected: true
+      };
+      const out = {
+        encoding: 'UTF-8',
+        projectFromCsv: false,
+        dateFormat: 'DD/MM/YYYY HH:mm',
+        createTestRepositoryFolders: false,
+        includeColumns: defaultInclude,
+        fieldOverrides: {}
+      };
+      if (!raw || typeof raw !== 'object') return out;
+      if (typeof raw.encoding === 'string' && raw.encoding.trim()) out.encoding = raw.encoding.trim();
+      if (typeof raw.projectFromCsv === 'boolean') out.projectFromCsv = raw.projectFromCsv;
+      if (typeof raw.dateFormat === 'string' && raw.dateFormat.trim()) out.dateFormat = raw.dateFormat.trim();
+      if (typeof raw.createTestRepositoryFolders === 'boolean') out.createTestRepositoryFolders = raw.createTestRepositoryFolders;
+      if (raw.includeColumns && typeof raw.includeColumns === 'object') {
+        Object.keys(defaultInclude).forEach(k => {
+          if (typeof raw.includeColumns[k] === 'boolean') {
+            out.includeColumns[k] = raw.includeColumns[k];
+          }
+        });
+      }
+      out.includeColumns.tcid = true;
+      out.includeColumns.summary = true;
+      if (raw.fieldOverrides && typeof raw.fieldOverrides === 'object') {
+        Object.entries(raw.fieldOverrides).forEach(([k, v]) => {
+          if (v && typeof v === 'object') {
+            const id = String(v.id ?? '').trim();
+            const group = String(v.group ?? '').trim();
+            const type = String(v.type ?? '').trim() || 'string';
+            if (id || group) {
+              out.fieldOverrides[k] = { group, id, type };
+            }
+          }
+        });
+      }
+      return out;
+    }
+
+    function getXrayCsvColumnSpecs(config) {
+      const h = (config && config.headers) || {};
+      const specs = XRAY_IMPORT_BASE_FIELDS.map((item, idx) => ({
+        columnIndex: idx,
+        key: item.key,
+        header: h[item.key] || item.label,
+        locked: !!item.locked,
+        customizable: !!item.customizable,
+        jiraField: deepClone(item.field)
+      }));
+      const stepCols = getVisibleStepColumns(config || {});
+      stepCols.forEach((col, idx) => {
+        const def = XRAY_IMPORT_STEP_FIELDS[col.key] || { group: 'Xray Test Step Fields', id: `__xray_step_${col.key}`, type: 'text' };
+        specs.push({
+          columnIndex: XRAY_IMPORT_BASE_FIELDS.length + idx,
+          key: col.key,
+          header: col.label || col.key,
+          locked: false,
+          customizable: false,
+          jiraField: deepClone(def)
+        });
+      });
+      return specs;
+    }
+
+    function buildXrayImportConfig(project, config) {
+      const impCfg = normalizeXrayImportConfig(project && project.xrayImportConfig);
+      const specs = getXrayCsvColumnSpecs(config || {});
+      const mappings = [];
+      specs.forEach(spec => {
+        if (!impCfg.includeColumns[spec.key]) return;
+        const ov = impCfg.fieldOverrides && impCfg.fieldOverrides[spec.key];
+        const field = {
+          group: (ov && ov.group) ? ov.group : spec.jiraField.group,
+          id: (ov && ov.id) ? ov.id : spec.jiraField.id,
+          type: (ov && ov.type) ? ov.type : spec.jiraField.type
+        };
+        mappings.push({
+          'column.index': spec.columnIndex,
+          'jira.field': field
+        });
+      });
+
+      return {
+        'config.encoding': impCfg.encoding,
+        'config.delimiter': (config && config.csvDelimiter) || ',',
+        'config.project.from.csv': !!impCfg.projectFromCsv,
+        'config.project.key': String((project && project.jiraProjectKey) || '').trim(),
+        'config.list.delimiter': (config && config.listDelimiter) || ';',
+        'config.date.format': impCfg.dateFormat,
+        'config.create.test.repository.folders': !!impCfg.createTestRepositoryFolders,
+        'config.field.mappings': mappings
+      };
+    }
+
+    function parseUploadedXrayImportConfig(jsonText, config) {
+      let parsed;
+      try {
+        parsed = JSON.parse(String(jsonText || ''));
+      } catch (_err) {
+        throw new Error('Selected file is not valid JSON.');
+      }
+      if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed['config.field.mappings']) && !Object.keys(parsed).some(k => k.startsWith('config.')))) {
+        throw new Error('JSON does not look like an Xray Cloud import config.');
+      }
+
+      const nextCfg = normalizeXrayImportConfig();
+      if (typeof parsed['config.encoding'] === 'string' && parsed['config.encoding'].trim()) {
+        nextCfg.encoding = parsed['config.encoding'].trim();
+      }
+      if (typeof parsed['config.project.from.csv'] === 'boolean') {
+        nextCfg.projectFromCsv = parsed['config.project.from.csv'];
+      }
+      if (typeof parsed['config.date.format'] === 'string' && parsed['config.date.format'].trim()) {
+        nextCfg.dateFormat = parsed['config.date.format'].trim();
+      }
+      if (typeof parsed['config.create.test.repository.folders'] === 'boolean') {
+        nextCfg.createTestRepositoryFolders = parsed['config.create.test.repository.folders'];
+      }
+
+      if (Array.isArray(parsed['config.field.mappings'])) {
+        const specs = getXrayCsvColumnSpecs(config || {});
+        const byIndex = new Map(specs.map(s => [s.columnIndex, s]));
+        const presentIndices = new Set();
+        parsed['config.field.mappings'].forEach(m => {
+          if (!m || typeof m['column.index'] !== 'number') return;
+          const idx = m['column.index'];
+          presentIndices.add(idx);
+          const spec = byIndex.get(idx);
+          const jf = m['jira.field'];
+          if (spec && jf && typeof jf === 'object') {
+            const g = String(jf.group || spec.jiraField.group).trim();
+            const id = String(jf.id || spec.jiraField.id).trim();
+            const tp = String(jf.type || spec.jiraField.type).trim() || spec.jiraField.type;
+            if (g !== spec.jiraField.group || id !== spec.jiraField.id || tp !== spec.jiraField.type) {
+              nextCfg.fieldOverrides[spec.key] = { group: g, id, type: tp };
+            }
+          }
+        });
+        specs.forEach(spec => {
+          nextCfg.includeColumns[spec.key] = spec.locked ? true : presentIndices.has(spec.columnIndex);
+        });
+      }
+
+      return {
+        jiraProjectKey: typeof parsed['config.project.key'] === 'string' ? parsed['config.project.key'].trim().toUpperCase() : '',
+        xrayImportConfig: nextCfg
+      };
     }
 
     const PROJECT_REQUIRED_FIELD_DEFS = [
@@ -1428,12 +1609,91 @@
       return out;
     }
 
+    function normalizeProjectFieldConfig(raw, fallbackConfig) {
+      const out = {
+        priorities: null,
+        defaultPriority: '',
+        components: null,
+        defaultComponents: []
+      };
+      if (!raw || typeof raw !== 'object') return out;
+
+      if (Array.isArray(raw.priorities) && raw.priorities.length > 0) {
+        const seen = new Set();
+        const cleaned = [];
+        raw.priorities.forEach(p => {
+          if (!p) return;
+          const value = String(p.value ?? '').trim();
+          if (!value || seen.has(value)) return;
+          seen.add(value);
+          const rawLabel = String(p.label ?? '').trim();
+          const csvValue = String(p.csvValue ?? (rawLabel || value)).trim() || value;
+          const label = rawLabel || (csvValue === value ? value : `${value} — ${csvValue}`);
+          cleaned.push({ value, label, csvValue });
+        });
+        if (cleaned.length > 0) out.priorities = cleaned;
+      }
+
+      const refPriorities = out.priorities || ((fallbackConfig && Array.isArray(fallbackConfig.priorities) && fallbackConfig.priorities.length > 0) ? fallbackConfig.priorities : null);
+      if (typeof raw.defaultPriority === 'string' && raw.defaultPriority.trim()) {
+        const cand = raw.defaultPriority.trim();
+        if (!refPriorities || refPriorities.some(p => String(p.value) === cand)) {
+          out.defaultPriority = cand;
+        } else if (refPriorities && refPriorities[0]) {
+          out.defaultPriority = String(refPriorities[0].value);
+        }
+      }
+
+      if (Array.isArray(raw.components)) {
+        out.components = dedupeStrings(raw.components);
+      }
+
+      if (Array.isArray(raw.defaultComponents)) {
+        out.defaultComponents = dedupeStrings(raw.defaultComponents);
+        if (Array.isArray(out.components) && out.defaultComponents.length > 0) {
+          out.components = dedupeStrings([...out.components, ...out.defaultComponents]);
+        }
+      }
+
+      return out;
+    }
+
+    function getEffectiveConfig(baseConfig, project) {
+      const base = baseConfig || {};
+      const fc = project && project.fieldConfig;
+      if (!fc || typeof fc !== 'object') {
+        return Object.assign({}, base, { defaultComponents: [] });
+      }
+      const priorities = (Array.isArray(fc.priorities) && fc.priorities.length > 0)
+        ? deepClone(fc.priorities)
+        : deepClone(base.priorities || []);
+      let defaultPriority = String(fc.defaultPriority || '').trim();
+      if (!defaultPriority || (priorities.length > 0 && !priorities.some(p => String(p.value) === defaultPriority))) {
+        const baseDef = String(base.defaultPriority || '').trim();
+        defaultPriority = priorities.some(p => String(p.value) === baseDef)
+          ? baseDef
+          : (priorities[0] ? String(priorities[0].value) : (baseDef || '2'));
+      }
+      const baseComps = Array.isArray(fc.components)
+        ? dedupeStrings(fc.components)
+        : dedupeStrings(base.components || []);
+      const defaultComponents = dedupeStrings(fc.defaultComponents || []);
+      const components = dedupeStrings([...baseComps, ...defaultComponents]);
+      return Object.assign({}, base, {
+        priorities,
+        defaultPriority,
+        components,
+        defaultComponents
+      });
+    }
+
     function validateSuite(tests, config, project) {
+      const eff = project ? getEffectiveConfig(config, project) : config;
       const issues = [];
-      const validPriorities = new Set((config.priorities || []).map(p => String(p.value)));
-      const allowedLabels = new Set(config.labels || []);
-      const allowedComps = new Set(config.components || []);
-      const compCanonicalMap = buildComponentCanonicalMap(tests, config);
+      const validPriorities = new Set((eff.priorities || []).map(p => String(p.value)));
+      const allowedLabels = new Set(eff.labels || []);
+      const allowedComps = new Set(eff.components || []);
+      const compCanonicalMap = buildComponentCanonicalMap(tests, eff);
       const reqFields = normalizeRequiredFields(project && project.requiredFields);
 
       tests.forEach((t, idx) => {
@@ -1448,7 +1708,7 @@
         if (!hasAnyStepText) {
           issues.push({ severity: 'warn', testIdx: idx, testId: t.id, kind: 'steps', message: `${t.id}: All test steps are empty` });
         }
-        const allowedPrioDesc = (config.priorities || []).map(p => `${p.value} (${p.csvValue || p.value})`).join(', ');
+        const allowedPrioDesc = (eff.priorities || []).map(p => `${p.value} (${p.csvValue || p.value})`).join(', ');
         const rawPrioStr = String(t.priority || '').trim();
         if (!validPriorities.has(rawPrioStr)) {
           issues.push({
@@ -1459,7 +1719,7 @@
             message: `${t.id}: Priority "${rawPrioStr || '(blank)'}" is not allowed — expected: ${allowedPrioDesc}`
           });
         } else {
-          const exportedPrio = getExportPriorityValue(rawPrioStr, config);
+          const exportedPrio = getExportPriorityValue(rawPrioStr, eff);
           if (!exportedPrio || /[\r\n]/.test(exportedPrio)) {
             issues.push({
               severity: 'error',
@@ -1470,19 +1730,19 @@
             });
           }
         }
-        const asciiOnly = !!config.labelAsciiOnly;
+        const asciiOnly = !!eff.labelAsciiOnly;
         const badLabels = (t.labels || []).filter(l => hasInvalidLabelChars(l, asciiOnly));
         if (badLabels.length > 0) {
-          const rep = config.labelSpaceReplacement || '_';
+          const rep = eff.labelSpaceReplacement || '_';
           if (rep === 'none') {
             issues.push({ severity: 'error', testIdx: idx, testId: t.id, kind: 'label-spaces', values: badLabels, message: `${t.id}: Label(s) contain spaces or special characters (unsafe in Jira): ${badLabels.join(', ')}` });
           } else {
             issues.push({ severity: 'warn', testIdx: idx, testId: t.id, kind: 'label-spaces', values: badLabels, message: `${t.id}: Label(s) contain spaces/special chars — auto-sanitized on export (${badLabels.map(l => sanitizeLabel(l, rep, asciiOnly) || '(removed)').join(', ')})` });
           }
         }
-        const listDelim = config.listDelimiter || ';';
+        const listDelim = eff.listDelimiter || ';';
         const badComps = (t.components || []).filter(c =>
-          hasInvalidComponentChars(c, listDelim) || canonicalizeComponent(c, config, compCanonicalMap) !== c
+          hasInvalidComponentChars(c, listDelim) || canonicalizeComponent(c, eff, compCanonicalMap) !== c
         );
         if (badComps.length > 0) {
           issues.push({
@@ -1491,16 +1751,16 @@
             testId: t.id,
             kind: 'component-format',
             values: badComps,
-            message: `${t.id}: Component(s) have inconsistent casing/spacing or formatting — auto-normalized on export (${badComps.map(c => `${c} → ${canonicalizeComponent(c, config, compCanonicalMap) || '(removed)'}`).join(', ')})`
+            message: `${t.id}: Component(s) have inconsistent casing/spacing or formatting — auto-normalized on export (${badComps.map(c => `${c} → ${canonicalizeComponent(c, eff, compCanonicalMap) || '(removed)'}`).join(', ')})`
           });
         }
-        if (!config.allowCustomLabels) {
+        if (!eff.allowCustomLabels) {
           const extraLabels = (t.labels || []).filter(l => !allowedLabels.has(l));
           if (extraLabels.length > 0) {
             issues.push({ severity: 'warn', testIdx: idx, testId: t.id, kind: 'labels', values: extraLabels, message: `${t.id}: Unconfigured label(s): ${extraLabels.join(', ')}` });
           }
         }
-        if (!config.allowCustomComponents) {
+        if (!eff.allowCustomComponents) {
           const extraComps = (t.components || []).filter(c => !allowedComps.has(c));
           if (extraComps.length > 0) {
             issues.push({ severity: 'warn', testIdx: idx, testId: t.id, kind: 'components', values: extraComps, message: `${t.id}: Unconfigured component(s): ${extraComps.join(', ')}` });
@@ -2024,6 +2284,8 @@
         name: project.name,
         jiraProjectKey: project.jiraProjectKey || '',
         requiredFields: normalizeRequiredFields(project.requiredFields),
+        fieldConfig: normalizeProjectFieldConfig(project.fieldConfig),
+        xrayImportConfig: normalizeXrayImportConfig(project.xrayImportConfig),
         updatedAt: project.updatedAt || new Date().toISOString(),
         tests: project.tests || []
       }, null, 2);
@@ -2046,6 +2308,8 @@
         name: String(parsed.name || stem),
         jiraProjectKey: String(parsed.jiraProjectKey || ''),
         requiredFields: normalizeRequiredFields(parsed.requiredFields),
+        fieldConfig: normalizeProjectFieldConfig(parsed.fieldConfig),
+        xrayImportConfig: normalizeXrayImportConfig(parsed.xrayImportConfig),
         updatedAt: String(parsed.updatedAt || new Date().toISOString()),
         tests: parsed.tests
       };
@@ -2080,12 +2344,13 @@
 
       for await (const [name, handle] of dirHandle.entries()) {
         if (!handle || handle.kind !== 'file') continue;
-        if (name.startsWith('.') || !name.toLowerCase().endsWith('.json')) continue;
+        const lowerName = name.toLowerCase();
+        if (name.startsWith('.') || !lowerName.endsWith('.json') || lowerName.endsWith('.xray-import-config.json')) continue;
 
         const file = await handle.getFile();
         const text = await file.text();
 
-        if (name.toLowerCase() === 'central-config.json') {
+        if (lowerName === 'central-config.json') {
           try {
             const parsedCfg = JSON.parse(text);
             config = normalizeConfig(parsedCfg, fallbackConfig);
@@ -2109,10 +2374,14 @@
     async function saveProjectToDirectory(dirHandle, project, config, writeQueue) {
       await writeTextFileToDirectory(dirHandle, project.fileName, serializeProjectFile(project), writeQueue);
       if (config && config.autoWriteCsvToFolder) {
-        const csvName = project.fileName.replace(/\.json$/i, '') + '.xray.csv';
-        const csv = buildXrayCsv(project.tests || [], config);
+        const stem = project.fileName.replace(/\.json$/i, '');
+        const csvName = stem + '.xray.csv';
+        const csv = buildXrayCsv(project.tests || [], config, project);
         const payload = config.includeUtf8Bom ? ('\uFEFF' + csv) : csv;
         await writeTextFileToDirectory(dirHandle, csvName, payload, writeQueue);
+        const impCfgName = stem + '.xray-import-config.json';
+        const impCfgJson = JSON.stringify(buildXrayImportConfig(project, config), null, 2);
+        await writeTextFileToDirectory(dirHandle, impCfgName, impCfgJson, writeQueue);
       }
     }
 
@@ -2125,13 +2394,17 @@
           throw err;
         }
       };
-      const csvName = project.fileName.replace(/\.json$/i, '') + '.xray.csv';
+      const stem = project.fileName.replace(/\.json$/i, '');
+      const csvName = stem + '.xray.csv';
+      const impCfgName = stem + '.xray-import-config.json';
       if (writeQueue) {
         await writeQueue.enqueue(project.fileName, () => removeEntrySafe(project.fileName));
         await writeQueue.enqueue(csvName, () => removeEntrySafe(csvName));
+        await writeQueue.enqueue(impCfgName, () => removeEntrySafe(impCfgName));
       } else {
         await removeEntrySafe(project.fileName);
         await removeEntrySafe(csvName);
+        await removeEntrySafe(impCfgName);
       }
     }
 
@@ -2699,7 +2972,11 @@
           const parsed = JSON.parse(rawProj);
           if (parsed && Array.isArray(parsed.projects) && parsed.projects.length > 0) {
             return {
-              projects: parsed.projects,
+              projects: parsed.projects.map(p => ({
+                ...p,
+                fieldConfig: normalizeProjectFieldConfig(p && p.fieldConfig, cfg),
+                xrayImportConfig: normalizeXrayImportConfig(p && p.xrayImportConfig)
+              })),
               activeProjectIdx: Math.max(0, Math.min(Number(parsed.activeProjectIdx || 0), parsed.projects.length - 1))
             };
           }
@@ -2717,6 +2994,8 @@
                 fileName: 'default-project.json',
                 name: 'Default Project',
                 jiraProjectKey: '',
+                fieldConfig: normalizeProjectFieldConfig(null, cfg),
+                xrayImportConfig: normalizeXrayImportConfig(),
                 updatedAt: new Date().toISOString(),
                 tests: legacyTests
               }],
@@ -2732,6 +3011,8 @@
           fileName: 'checkout-and-auth.json',
           name: 'Checkout & Auth',
           jiraProjectKey: 'SHOP',
+          fieldConfig: normalizeProjectFieldConfig(null, cfg),
+          xrayImportConfig: normalizeXrayImportConfig(),
           updatedAt: new Date().toISOString(),
           tests: makeDefaultTests(cfg)
         }],
@@ -2831,7 +3112,9 @@
         droppedLabels: [],
         droppedComponents: []
       },
+      exportTab: 'csv', // 'csv' | 'config'
       exportCopied: false,
+      exportConfigCopied: false,
       dirHandle: null,
       pendingDirHandle: null,
       syncStatus: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
@@ -2840,7 +3123,9 @@
         idx: 0,
         submode: 'list', // 'list' | 'new' | 'rename'
         draftName: '',
-        draftKey: ''
+        draftKey: '',
+        draftFieldConfig: null,
+        draftCompInput: ''
       },
       tour: {
         active: false,
@@ -2863,6 +3148,10 @@
 
     function activeProject() {
       return state.projects[state.activeProjectIdx] || state.projects[0];
+    }
+
+    function activeConfig() {
+      return getEffectiveConfig(state.config, activeProject());
     }
 
     function supportsDirectorySync() {
@@ -2948,7 +3237,7 @@
         await saveProjectToDirectory(state.dirHandle, proj, state.config, folderWriteQueue);
         state.syncStatus = 'saved';
         state.lastSyncTime = formatClockTime();
-        setStatus(`Saved ${proj.fileName}${state.config.autoWriteCsvToFolder ? ' + .xray.csv' : ''} to folder`, 'ok');
+        setStatus(`Saved ${proj.fileName}${state.config.autoWriteCsvToFolder ? ' + .xray.csv + .xray-import-config.json' : ''} to folder`, 'ok');
         render(false);
       } catch (err) {
         state.syncStatus = 'error';
@@ -3167,30 +3456,35 @@
       }
     }
 
-    async function createProject(name, jiraKey, requiredFields) {
+    async function createProject(name, jiraKey, requiredFields, fieldConfig) {
       const cleanName = String(name || '').trim();
       if (!cleanName) return;
       const existingNames = state.projects.map(p => p.fileName);
       const { id, fileName } = slugifyProjectName(cleanName, existingNames);
+      const normFieldCfg = normalizeProjectFieldConfig(fieldConfig, state.config);
       const proj = {
         id,
         fileName,
         name: cleanName,
         jiraProjectKey: String(jiraKey || '').trim().toUpperCase(),
         requiredFields: normalizeRequiredFields(requiredFields),
+        fieldConfig: normFieldCfg,
+        xrayImportConfig: normalizeXrayImportConfig(),
         updatedAt: new Date().toISOString(),
-        tests: [{
-          id: 'TC-01',
-          summary: 'New test case',
-          description: '',
-          priority: state.config.defaultPriority || '2',
-          labels: [],
-          components: [],
-          requirement: '',
-          repoPath: '',
-          steps: [{ action: '', data: '', expected: '' }]
-        }]
+        tests: []
       };
+      const eff = getEffectiveConfig(state.config, proj);
+      proj.tests.push({
+        id: 'TC-01',
+        summary: 'New test case',
+        description: '',
+        priority: eff.defaultPriority || '2',
+        labels: [],
+        components: [...(eff.defaultComponents || [])],
+        requirement: '',
+        repoPath: '',
+        steps: [{ action: '', data: '', expected: '' }]
+      });
       state.projects.push(proj);
       state.activeProjectIdx = state.projects.length - 1;
       state.activeTestIdx = 0;
@@ -3209,7 +3503,7 @@
       closeModal(`Created project "${proj.name}" (${proj.fileName})`);
     }
 
-    async function renameProject(idx, nextName, nextJiraKey, nextRequiredFields) {
+    async function renameProject(idx, nextName, nextJiraKey, nextRequiredFields, nextFieldConfig) {
       const proj = state.projects[idx];
       if (!proj) return;
       const cleanName = String(nextName || '').trim();
@@ -3218,6 +3512,9 @@
       proj.jiraProjectKey = String(nextJiraKey || '').trim().toUpperCase();
       if (nextRequiredFields !== undefined) {
         proj.requiredFields = normalizeRequiredFields(nextRequiredFields);
+      }
+      if (nextFieldConfig !== undefined) {
+        proj.fieldConfig = normalizeProjectFieldConfig(nextFieldConfig, state.config);
       }
       proj.updatedAt = new Date().toISOString();
       persistWorkspaceLocalOnly();
@@ -3242,6 +3539,8 @@
         name: newName,
         jiraProjectKey: src.jiraProjectKey || '',
         requiredFields: normalizeRequiredFields(src.requiredFields),
+        fieldConfig: normalizeProjectFieldConfig(src.fieldConfig, state.config),
+        xrayImportConfig: normalizeXrayImportConfig(src.xrayImportConfig),
         updatedAt: new Date().toISOString(),
         tests: deepClone(src.tests || [])
       };
@@ -3308,6 +3607,8 @@
           newProj = Object.assign({}, parsedProj, {
             id: state.projects.some(p => p.fileName === parsedProj.fileName) ? id : parsedProj.id,
             fileName: state.projects.some(p => p.fileName === parsedProj.fileName) ? fileName : parsedProj.fileName,
+            fieldConfig: normalizeProjectFieldConfig(parsedProj.fieldConfig, state.config),
+            xrayImportConfig: normalizeXrayImportConfig(parsedProj.xrayImportConfig),
             updatedAt: new Date().toISOString()
           });
         } else {
@@ -3320,6 +3621,8 @@
             fileName,
             name: baseName,
             jiraProjectKey: '',
+            fieldConfig: normalizeProjectFieldConfig(null, state.config),
+            xrayImportConfig: normalizeXrayImportConfig(),
             updatedAt: new Date().toISOString(),
             tests: raw
           };
@@ -3695,13 +3998,14 @@
       });
       const nextNum = Math.max(state.tests.length + 1, maxNum + 1);
       const id = 'TC-' + String(nextNum).padStart(2, '0');
+      const eff = activeConfig();
       state.tests.push({
         id,
         summary: 'New test case',
         description: '',
-        priority: state.config.defaultPriority || '2',
+        priority: eff.defaultPriority || '2',
         labels: [],
-        components: [],
+        components: [...(eff.defaultComponents || [])],
         requirement: '',
         repoPath: '',
         steps: [{ action: '', data: '', expected: '' }]
@@ -3748,9 +4052,10 @@
 
     function setPriorityValue(val) {
       const t = activeTest();
-      const found = (state.config.priorities || []).find(p => String(p.value) === String(val));
+      const eff = activeConfig();
+      const found = (eff.priorities || []).find(p => String(p.value) === String(val));
       if (!found) {
-        setStatus(`Priority "${val}" not in Central Config`, 'warn');
+        setStatus(`Priority "${val}" not configured for this project`, 'warn');
         render(true);
         return;
       }
@@ -3769,7 +4074,7 @@
 
     function cyclePriority() {
       const t = activeTest();
-      const list = state.config.priorities || [];
+      const list = activeConfig().priorities || [];
       if (list.length === 0) return;
       const idx = list.findIndex(p => p.value === t.priority);
       const next = list[(idx + 1) % list.length];
@@ -4029,7 +4334,11 @@
       state.mode = 'modal';
       state.modal = modalName;
       state.exportCopied = false;
-      if (modalName === 'export') notifyTourEvent('open-export');
+      state.exportConfigCopied = false;
+      if (modalName === 'export') {
+        if (!state.exportTab) state.exportTab = 'csv';
+        notifyTourEvent('open-export');
+      }
       render(true);
     }
 
@@ -4055,7 +4364,8 @@
 
     function getPickerOptions() {
       const kind = state.picker.kind;
-      const central = kind === 'labels' ? state.config.labels : state.config.components;
+      const eff = activeConfig();
+      const central = kind === 'labels' ? eff.labels : eff.components;
       const combined = dedupeStrings([...central, ...state.picker.selected]);
       const q = state.picker.filter.trim().toLowerCase();
       if (!q) return combined;
@@ -4104,6 +4414,7 @@
       const hidden = new Set(state.config.hiddenColumns || []);
       const isExpert = state.uiMode === 'expert';
       const tourSteps = getActiveTourSteps();
+      const eff = activeConfig();
       const cmds = [
         { label: isExpert ? 'Switch to Simple UI (Business Agent)' : 'Switch to Expert UI (Test Manager)', key: 'v', run: () => { closeModal(); setUiMode(isExpert ? 'simple' : 'expert'); } },
         { label: `Start Interactive Keyboard Tour (${tourSteps.length} steps)`, key: 'Tour', run: () => startInteractiveTour() },
@@ -4118,12 +4429,15 @@
         cmds.push(
           { label: 'Pick Labels for active test', key: 'l', run: () => openPicker('labels') },
           { label: 'Pick Components for active test', key: 'c', run: () => openPicker('components') },
-          { label: 'Set Priority 1 (High)', key: '1', run: () => { closeModal(); setPriorityValue('1'); } },
-          { label: 'Set Priority 2 (Medium)', key: '2', run: () => { closeModal(); setPriorityValue('2'); } },
-          { label: 'Set Priority 3 (Low)', key: '3', run: () => { closeModal(); setPriorityValue('3'); } },
+          ...(eff.priorities || []).map(p => ({
+            label: `Set Priority ${p.value} (${p.csvValue || p.label})`,
+            key: String(p.value),
+            run: () => { closeModal(); setPriorityValue(p.value); }
+          })),
           { label: 'Open Central Config (Labels, Components, Priorities)', key: 'g', run: () => openConfigModal() },
           { label: 'AI Smart Import / Excel / CSV', key: 'i', run: () => openImportModal('ai') },
-          { label: 'Export & Validate Xray Cloud CSV', key: 'e', run: () => openModal('export') }
+          { label: 'Export & Validate Xray Cloud CSV', key: 'e', run: () => { state.exportTab = 'csv'; openModal('export'); } },
+          { label: 'Xray Import Config (.json) for Active Project', key: 'Cmd', run: () => { state.exportTab = 'config'; openModal('export'); } }
         );
       }
 
@@ -4451,8 +4765,9 @@
       render(false);
 
       try {
-        const schema = buildAiImportSchema(state.config);
-        const systemPrompt = buildAiSystemPrompt(state.config, activeProject(), ai.extraInstructions);
+        const effCfg = activeConfig();
+        const schema = buildAiImportSchema(effCfg);
+        const systemPrompt = buildAiSystemPrompt(effCfg, activeProject(), ai.extraInstructions);
         const req = buildAiProviderRequest({
           provider: ai.provider,
           apiKey: ai.apiKey,
@@ -4481,7 +4796,7 @@
         const textOut = extractAiResponseText(ai.provider, json);
         if (!textOut) throw new Error('Model returned an empty response.');
 
-        const parsedResult = parseAiImportedTests(textOut, state.config);
+        const parsedResult = parseAiImportedTests(textOut, effCfg);
         ai.generatedTests = parsedResult.tests;
         ai.droppedLabels = parsedResult.droppedLabels;
         ai.droppedComponents = parsedResult.droppedComponents;
@@ -4614,7 +4929,7 @@
     function executeImport(replaceSuite) {
       const imp = state.importState;
       if (!imp.rows || imp.rows.length === 0 || !imp.mapping) return;
-      const imported = normalizeImportedRows(imp.rows, imp.mapping, imp.hasHeaderRow, state.config);
+      const imported = normalizeImportedRows(imp.rows, imp.mapping, imp.hasHeaderRow, activeConfig());
       pushUndo();
       if (replaceSuite) {
         state.tests = imported;
@@ -4652,7 +4967,7 @@
     }
 
     function downloadXrayCsv() {
-      const csv = buildXrayCsv(state.tests, state.config);
+      const csv = buildXrayCsv(state.tests, state.config, activeProject());
       const payload = state.config.includeUtf8Bom ? ('\uFEFF' + csv) : csv;
       const csvName = activeProject().fileName.replace(/\.json$/i, '') + '.xray.csv';
       triggerDownload(csvName, payload, 'text/csv;charset=utf-8');
@@ -4665,7 +4980,7 @@
     }
 
     function copyXrayCsv() {
-      const csv = buildXrayCsv(state.tests, state.config);
+      const csv = buildXrayCsv(state.tests, state.config, activeProject());
       const done = () => {
         state.exportCopied = true;
         setStatus('Copied Xray Cloud CSV to clipboard', 'ok');
@@ -4675,6 +4990,124 @@
         navigator.clipboard.writeText(csv).then(done).catch(() => fallbackCopy(csv, done));
       } else {
         fallbackCopy(csv, done);
+      }
+    }
+
+    function getProjectImportConfigFileName(project) {
+      return String((project && project.fileName) || 'project.json').replace(/\.json$/i, '') + '.xray-import-config.json';
+    }
+
+    function switchExportTab(tab) {
+      state.exportTab = tab === 'config' ? 'config' : 'csv';
+      state.exportCopied = false;
+      state.exportConfigCopied = false;
+      render(false);
+    }
+
+    function updateExportConfigPreviewDom() {
+      const previewEl = document.getElementById('export-config-preview');
+      if (previewEl) {
+        previewEl.textContent = JSON.stringify(buildXrayImportConfig(activeProject(), state.config), null, 2);
+      }
+    }
+
+    function downloadProjectXrayImportConfig(projIdx = state.activeProjectIdx) {
+      const proj = state.projects[projIdx] || activeProject();
+      const json = JSON.stringify(buildXrayImportConfig(proj, state.config), null, 2);
+      const fileName = getProjectImportConfigFileName(proj);
+      triggerDownload(fileName, json, 'application/json;charset=utf-8');
+      setStatus(`Downloaded ${fileName}`, 'ok');
+      render(false);
+    }
+
+    function copyXrayImportConfig() {
+      const json = JSON.stringify(buildXrayImportConfig(activeProject(), state.config), null, 2);
+      const done = () => {
+        state.exportConfigCopied = true;
+        setStatus('Copied Xray Import Config JSON to clipboard', 'ok');
+        render(false);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(json).then(done).catch(() => fallbackCopy(json, done));
+      } else {
+        fallbackCopy(json, done);
+      }
+    }
+
+    function updateProjectImportConfigField(key, value, shouldRender = false) {
+      const proj = activeProject();
+      proj.xrayImportConfig = normalizeXrayImportConfig(proj.xrayImportConfig);
+      if (key === 'projectKey') {
+        proj.jiraProjectKey = String(value ?? '').trim().toUpperCase();
+      } else if (key === 'projectFromCsv' || key === 'createTestRepositoryFolders') {
+        proj.xrayImportConfig[key] = !!value;
+      } else {
+        proj.xrayImportConfig[key] = String(value ?? '').trim() || (key === 'encoding' ? 'UTF-8' : 'DD/MM/YYYY HH:mm');
+      }
+      proj.updatedAt = new Date().toISOString();
+      persistWorkspaceLocalOnly();
+      scheduleFolderSave(state.activeProjectIdx);
+      state.exportConfigCopied = false;
+      if (shouldRender) render(false);
+      else updateExportConfigPreviewDom();
+    }
+
+    function toggleProjectImportColumn(colKey, checked) {
+      if (colKey === 'tcid' || colKey === 'summary') return;
+      const proj = activeProject();
+      proj.xrayImportConfig = normalizeXrayImportConfig(proj.xrayImportConfig);
+      proj.xrayImportConfig.includeColumns[colKey] = !!checked;
+      proj.updatedAt = new Date().toISOString();
+      persistWorkspaceLocalOnly();
+      scheduleFolderSave(state.activeProjectIdx);
+      state.exportConfigCopied = false;
+      render(false);
+    }
+
+    function updateProjectImportFieldOverride(colKey, prop, value) {
+      const proj = activeProject();
+      proj.xrayImportConfig = normalizeXrayImportConfig(proj.xrayImportConfig);
+      const spec = getXrayCsvColumnSpecs(state.config).find(s => s.key === colKey);
+      const cur = proj.xrayImportConfig.fieldOverrides[colKey]
+        ? deepClone(proj.xrayImportConfig.fieldOverrides[colKey])
+        : deepClone(spec ? spec.jiraField : { group: '', id: '', type: 'string' });
+      cur[prop] = String(value ?? '').trim();
+      proj.xrayImportConfig.fieldOverrides[colKey] = cur;
+      proj.updatedAt = new Date().toISOString();
+      persistWorkspaceLocalOnly();
+      scheduleFolderSave(state.activeProjectIdx);
+      state.exportConfigCopied = false;
+      updateExportConfigPreviewDom();
+    }
+
+    function resetProjectImportConfig() {
+      const proj = activeProject();
+      proj.xrayImportConfig = normalizeXrayImportConfig();
+      proj.updatedAt = new Date().toISOString();
+      persistWorkspaceLocalOnly();
+      scheduleFolderSave(state.activeProjectIdx);
+      state.exportConfigCopied = false;
+      setStatus(`Reset Xray Import Config for "${proj.name}" to defaults`, 'ok');
+      render(false);
+    }
+
+    async function handleXrayImportConfigUpload(file) {
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = parseUploadedXrayImportConfig(text, state.config);
+        const proj = activeProject();
+        proj.xrayImportConfig = parsed.xrayImportConfig;
+        if (parsed.jiraProjectKey) proj.jiraProjectKey = parsed.jiraProjectKey;
+        proj.updatedAt = new Date().toISOString();
+        persistWorkspaceLocalOnly();
+        scheduleFolderSave(state.activeProjectIdx);
+        state.exportConfigCopied = false;
+        setStatus(`Loaded Xray Import Config from ${file.name}`, 'ok');
+        render(false);
+      } catch (err) {
+        setStatus('Import config load failed: ' + err.message, 'err');
+        render(false);
       }
     }
 
@@ -4694,7 +5127,8 @@
     }
 
     function fixUnknownTagsToConfig() {
-      const issues = validateSuite(state.tests, state.config, activeProject());
+      const proj = activeProject();
+      const issues = validateSuite(state.tests, state.config, proj);
       const extraLabels = [];
       const extraComps = [];
       issues.forEach(iss => {
@@ -4703,20 +5137,30 @@
       });
       if (extraLabels.length === 0 && extraComps.length === 0) return;
       pushUndo();
-      state.config.labels = dedupeStrings([...state.config.labels, ...extraLabels]);
-      state.config.components = dedupeStrings([...state.config.components, ...extraComps]);
+      if (extraLabels.length > 0) {
+        state.config.labels = dedupeStrings([...state.config.labels, ...extraLabels]);
+      }
+      if (extraComps.length > 0) {
+        if (proj && proj.fieldConfig && Array.isArray(proj.fieldConfig.components)) {
+          proj.fieldConfig.components = dedupeStrings([...proj.fieldConfig.components, ...extraComps]);
+          persistSuite();
+        } else {
+          state.config.components = dedupeStrings([...state.config.components, ...extraComps]);
+        }
+      }
       persistConfig();
-      setStatus('Added imported tags to Central Config', 'ok');
+      setStatus('Added imported tags to allowed config', 'ok');
       render(false);
     }
 
     function stripUnknownTagsFromTests() {
-      const allowedL = new Set(state.config.labels || []);
-      const allowedC = new Set(state.config.components || []);
+      const eff = activeConfig();
+      const allowedL = new Set(eff.labels || []);
+      const allowedC = new Set(eff.components || []);
       pushUndo();
       state.tests.forEach(t => {
-        if (!state.config.allowCustomLabels) t.labels = (t.labels || []).filter(l => allowedL.has(l));
-        if (!state.config.allowCustomComponents) t.components = (t.components || []).filter(c => allowedC.has(c));
+        if (!eff.allowCustomLabels) t.labels = (t.labels || []).filter(l => allowedL.has(l));
+        if (!eff.allowCustomComponents) t.components = (t.components || []).filter(c => allowedC.has(c));
       });
       persistSuite();
       setStatus('Stripped unconfigured Labels/Components from tests', 'ok');
@@ -4737,14 +5181,20 @@
     }
 
     function fixComponentFormatting() {
-      const listDelim = state.config.listDelimiter || ';';
+      const eff = activeConfig();
+      const proj = activeProject();
       pushUndo();
-      const compMap = buildComponentCanonicalMap(state.tests, state.config);
+      const compMap = buildComponentCanonicalMap(state.tests, eff);
       state.tests.forEach(t => {
-        t.components = dedupeStrings((t.components || []).map(c => canonicalizeComponent(c, state.config, compMap)).filter(Boolean));
+        t.components = dedupeStrings((t.components || []).map(c => canonicalizeComponent(c, eff, compMap)).filter(Boolean));
       });
+      if (proj && proj.fieldConfig && Array.isArray(proj.fieldConfig.components)) {
+        proj.fieldConfig.components = dedupeStrings(
+          proj.fieldConfig.components.map(c => canonicalizeComponent(c, eff, compMap)).filter(Boolean)
+        );
+      }
       state.config.components = dedupeStrings(
-        (state.config.components || []).map(c => canonicalizeComponent(c, state.config, compMap)).filter(Boolean)
+        (state.config.components || []).map(c => canonicalizeComponent(c, eff, compMap)).filter(Boolean)
       );
       persistConfig();
       persistSuite();
@@ -4769,22 +5219,23 @@
     }
 
     function fixInvalidPriorities(fallbackVal) {
-      const valid = new Set((state.config.priorities || []).map(p => String(p.value)));
+      const eff = activeConfig();
+      const valid = new Set((eff.priorities || []).map(p => String(p.value)));
       const fallback = valid.has(String(fallbackVal || ''))
         ? String(fallbackVal)
-        : (valid.has(String(state.config.defaultPriority || '')) ? String(state.config.defaultPriority) : [...valid][0] || '2');
+        : (valid.has(String(eff.defaultPriority || '')) ? String(eff.defaultPriority) : [...valid][0] || '2');
       pushUndo();
       let count = 0;
       state.tests.forEach(t => {
         const cur = String(t.priority || '').trim();
         if (!valid.has(cur)) {
-          const norm = normalizeImportedPriority(cur, state.config);
+          const norm = normalizeImportedPriority(cur, eff);
           t.priority = valid.has(String(norm)) ? String(norm) : fallback;
           count++;
         }
       });
       persistSuite();
-      const fbLabel = getExportPriorityValue(fallback, state.config);
+      const fbLabel = getExportPriorityValue(fallback, eff);
       setStatus(`Fixed ${count} test(s) with invalid priority (fallback: ${fallback} → ${fbLabel})`, 'ok');
       render(false);
     }
@@ -4800,15 +5251,23 @@
     }
 
     function updatePriorityCsvValue(idx, rawVal) {
-      const p = (state.config.priorities || [])[idx];
-      if (!p) return;
+      const proj = activeProject();
       const trimmed = String(rawVal ?? '').trim();
-      p.csvValue = trimmed || p.value;
-      persistConfig(true);
-      if (state.dirHandle) scheduleFolderSave(state.activeProjectIdx);
+      let p = null;
+      if (proj && proj.fieldConfig && Array.isArray(proj.fieldConfig.priorities) && proj.fieldConfig.priorities[idx]) {
+        p = proj.fieldConfig.priorities[idx];
+        p.csvValue = trimmed || p.value;
+        persistSuite();
+      } else {
+        p = (state.config.priorities || [])[idx];
+        if (!p) return;
+        p.csvValue = trimmed || p.value;
+        persistConfig(true);
+        if (state.dirHandle) scheduleFolderSave(state.activeProjectIdx);
+      }
       const previewEl = document.getElementById('export-csv-preview');
       if (previewEl) {
-        previewEl.textContent = buildXrayCsv(state.tests, state.config);
+        previewEl.textContent = buildXrayCsv(state.tests, state.config, proj);
       }
       setStatus(`Priority ${p.value} CSV value set to "${p.csvValue}"`, 'ok');
     }
@@ -4818,7 +5277,7 @@
        ========================================================================= */
 
     function getPriorityLabel(val) {
-      const found = (state.config.priorities || []).find(p => String(p.value) === String(val));
+      const found = (activeConfig().priorities || []).find(p => String(p.value) === String(val));
       return found ? found.label : String(val || '?');
     }
 
@@ -4860,8 +5319,9 @@
         `;
       }
 
-      const allowedL = new Set(state.config.labels || []);
-      const allowedC = new Set(state.config.components || []);
+      const eff = activeConfig();
+      const allowedL = new Set(eff.labels || []);
+      const allowedC = new Set(eff.components || []);
       const issuesByTest = new Map();
       validateSuite(state.tests, state.config, activeProject()).forEach(iss => {
         const prev = issuesByTest.get(iss.testIdx);
@@ -4873,10 +5333,10 @@
         const sev = issuesByTest.get(idx);
         const chips = [
           ...(t.labels || []).slice(0, 3).map(l =>
-            `<span class="chip label ${!state.config.allowCustomLabels && !allowedL.has(l) ? 'invalid' : ''}">${escHtml(l)}</span>`
+            `<span class="chip label ${!eff.allowCustomLabels && !allowedL.has(l) ? 'invalid' : ''}">${escHtml(l)}</span>`
           ),
           ...(t.components || []).slice(0, 2).map(c =>
-            `<span class="chip comp ${!state.config.allowCustomComponents && !allowedC.has(c) ? 'invalid' : ''}">${escHtml(c)}</span>`
+            `<span class="chip comp ${!eff.allowCustomComponents && !allowedC.has(c) ? 'invalid' : ''}">${escHtml(c)}</span>`
           )
         ].join('');
 
@@ -4936,8 +5396,9 @@
         `;
       }
 
-      const allowedL = new Set(state.config.labels || []);
-      const allowedC = new Set(state.config.components || []);
+      const eff = activeConfig();
+      const allowedL = new Set(eff.labels || []);
+      const allowedC = new Set(eff.components || []);
 
       const summaryNode = state.mode === 'summary'
         ? `<input id="meta-inline-input" type="text" value="${escHtml(state.metaDraft)}" aria-label="Test Summary" style="min-width:280px;flex:1" />`
@@ -4970,7 +5431,7 @@
       const labelChips = (t.labels || []).length > 0
         ? t.labels.map(l => {
             const hasSpace = /\s/.test(l);
-            const invalid = hasSpace || (!state.config.allowCustomLabels && !allowedL.has(l));
+            const invalid = hasSpace || (!eff.allowCustomLabels && !allowedL.has(l));
             return `<span class="chip label ${invalid ? 'invalid' : ''}"${hasSpace ? ' title="Jira labels cannot contain spaces"' : ''}>${escHtml(l)}</span>`;
           }).join('')
         : '<span class="faint">None</span>';
@@ -4979,10 +5440,10 @@
       const compMissing = projReq.components && (t.components || []).length === 0;
       const labelMissing = projReq.labels && (t.labels || []).length === 0;
       const compChips = (t.components || []).length > 0
-        ? t.components.map(c => `<span class="chip comp ${!state.config.allowCustomComponents && !allowedC.has(c) ? 'invalid' : ''}">${escHtml(c)}</span>`).join('')
+        ? t.components.map(c => `<span class="chip comp ${!eff.allowCustomComponents && !allowedC.has(c) ? 'invalid' : ''}">${escHtml(c)}</span>`).join('')
         : (compMissing ? '<span style="color:var(--error);font-weight:600">Required</span>' : '<span class="faint">None</span>');
 
-      const prioBtns = (state.config.priorities || []).map(p => {
+      const prioBtns = (eff.priorities || []).map(p => {
         const active = String(t.priority) === String(p.value);
         return `
           <button
@@ -5403,7 +5864,7 @@
                   </label>
                   <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
                     <input id="cfg-auto-csv" type="checkbox" ${d.autoWriteCsvToFolder ? 'checked' : ''} />
-                    <span>Auto-write &lt;project&gt;.xray.csv alongside .json in connected folder</span>
+                    <span>Auto-write &lt;project&gt;.xray.csv and .xray-import-config.json alongside .json in connected folder</span>
                   </label>
                 </div>
               </div>
@@ -5713,7 +6174,12 @@
     }
 
     function renderExportModal() {
-      const issues = validateSuite(state.tests, state.config, activeProject());
+      const proj = activeProject();
+      const eff = activeConfig();
+      const impCfg = normalizeXrayImportConfig(proj.xrayImportConfig);
+      const isConfigTab = state.exportTab === 'config';
+      const impCfgFileName = getProjectImportConfigFileName(proj);
+      const issues = validateSuite(state.tests, state.config, proj);
       const errors = issues.filter(i => i.severity === 'error');
       const warns = issues.filter(i => i.severity === 'warn');
       const hasTagIssues = issues.some(i => i.kind === 'labels' || i.kind === 'components');
@@ -5722,104 +6188,225 @@
       const hasBadSummaries = issues.some(i => i.kind === 'summary-format');
       const hasMissingReqComps = issues.some(i => i.kind === 'req-components');
       const hasPriorityIssues = issues.some(i => i.kind === 'priority' || i.kind === 'req-priority');
-      const csv = buildXrayCsv(state.tests, state.config);
-      const prioMapSummary = (state.config.priorities || [])
-        .map(p => `${p.value}→${p.csvValue || p.value}`)
-        .join(', ');
+
+      const tabBar = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--border);padding-bottom:8px;flex-wrap:wrap">
+          <div style="display:flex;gap:6px">
+            <button type="button" class="${!isConfigTab ? 'primary' : ''}" onclick="switchExportTab('csv')">Xray CSV</button>
+            <button type="button" class="${isConfigTab ? 'primary' : ''}" onclick="switchExportTab('config')">Xray Import Config (.json)</button>
+          </div>
+          <span class="muted mono" style="font-size:11.5px">${escHtml(proj.name)} · ${escHtml(impCfgFileName)}</span>
+        </div>
+      `;
+
+      let bodyHtml = '';
+      let footHtml = '';
+
+      if (isConfigTab) {
+        const colSpecs = getXrayCsvColumnSpecs(eff);
+        const configJson = JSON.stringify(buildXrayImportConfig(proj, eff), null, 2);
+
+        bodyHtml = `
+          ${tabBar}
+          <div class="section-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div>
+                <strong>Xray Cloud CSV Importer Configuration — ${escHtml(proj.name)}</strong>
+                <div class="muted" style="font-size:12px">Matches column indices of this project's exported CSV. Defaults stay synced with Central Config.</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <label style="display:inline-flex">
+                  <input type="file" accept=".json" style="display:none" onchange="handleXrayImportConfigUpload(this.files[0])" />
+                  <span style="padding:4px 9px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);cursor:pointer;font-size:12px">Load from Xray JSON</span>
+                </label>
+                <button type="button" onclick="resetProjectImportConfig()" style="font-size:12px">Reset Defaults</button>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:8px">
+              <label style="display:flex;flex-direction:column;gap:2px">
+                <span class="muted" style="font-size:11.5px">Jira Project Key <span class="mono">(config.project.key)</span></span>
+                <input type="text" class="mono" value="${escHtml(proj.jiraProjectKey || '')}" placeholder="APPS" oninput="updateProjectImportConfigField('projectKey', this.value, false)" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px">
+                <span class="muted" style="font-size:11.5px">Date Format <span class="mono">(config.date.format)</span></span>
+                <input type="text" class="mono" value="${escHtml(impCfg.dateFormat)}" placeholder="DD/MM/YYYY HH:mm" oninput="updateProjectImportConfigField('dateFormat', this.value, false)" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px">
+                <span class="muted" style="font-size:11.5px">Encoding <span class="mono">(config.encoding)</span></span>
+                <select onchange="updateProjectImportConfigField('encoding', this.value, false)">
+                  ${['UTF-8', 'ISO-8859-1', 'Windows-1252'].map(enc => `<option value="${enc}" ${impCfg.encoding === enc ? 'selected' : ''}>${enc}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px">
+              <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                  <input type="checkbox" ${impCfg.createTestRepositoryFolders ? 'checked' : ''} onchange="updateProjectImportConfigField('createTestRepositoryFolders', this.checked, true)" />
+                  <span>Create Test Repository Folders</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                  <input type="checkbox" ${impCfg.projectFromCsv ? 'checked' : ''} onchange="updateProjectImportConfigField('projectFromCsv', this.checked, true)" />
+                  <span>Project Key from CSV</span>
+                </label>
+              </div>
+              <span class="muted mono" style="font-size:11.5px">Central defaults: delimiter "${escHtml(eff.csvDelimiter)}" · list "${escHtml(eff.listDelimiter)}"</span>
+            </div>
+          </div>
+
+          <div class="section-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <strong>Mapped CSV Columns (${colSpecs.filter(s => impCfg.includeColumns[s.key]).length} of ${colSpecs.length})</strong>
+              <span class="muted" style="font-size:12px">Toggle optional fields or adjust Jira field group/id where needed.</span>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:6px">
+              ${colSpecs.map(spec => {
+                const checked = !!impCfg.includeColumns[spec.key];
+                const ov = impCfg.fieldOverrides && impCfg.fieldOverrides[spec.key];
+                const fieldGroup = (ov && ov.group) ? ov.group : spec.jiraField.group;
+                const fieldId = (ov && ov.id) ? ov.id : spec.jiraField.id;
+                return `
+                  <div style="border:1px solid var(--border);border-radius:6px;padding:6px 8px;background:var(--bg);display:flex;flex-direction:column;gap:4px">
+                    <label style="display:flex;align-items:center;justify-content:space-between;gap:6px;cursor:${spec.locked ? 'default' : 'pointer'}">
+                      <span style="display:inline-flex;align-items:center;gap:5px;min-width:0">
+                        <input type="checkbox" ${checked ? 'checked' : ''} ${spec.locked ? 'disabled' : ''} onchange="toggleProjectImportColumn('${spec.key}', this.checked)" />
+                        <span class="truncate" style="font-weight:600;font-size:12px">Col ${spec.columnIndex}: ${escHtml(spec.header)}</span>
+                      </span>
+                      <span class="mono faint" style="font-size:10.5px">${spec.locked ? 'required' : ''}</span>
+                    </label>
+                    <div class="mono muted truncate" style="font-size:11px">${escHtml(fieldGroup)} → ${escHtml(fieldId)}</div>
+                    ${spec.customizable && checked ? `
+                      <div style="display:grid;grid-template-columns:80px 1fr;gap:4px;margin-top:2px">
+                        <input type="text" class="mono" value="${escHtml(fieldGroup)}" placeholder="Group" title="Jira field group" style="font-size:11px;padding:2px 5px" oninput="updateProjectImportFieldOverride('${spec.key}', 'group', this.value)" />
+                        <input type="text" class="mono" value="${escHtml(fieldId)}" placeholder="Field ID" title="Jira field ID" style="font-size:11px;padding:2px 5px" oninput="updateProjectImportFieldOverride('${spec.key}', 'id', this.value)" />
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <pre id="export-config-preview" class="code-box">${escHtml(configJson)}</pre>
+        `;
+
+        footHtml = `
+          <div class="hints">
+            <span><kbd>c</kbd> Copy JSON</span>
+            <span><kbd>d</kbd> Download Config</span>
+            <span><kbd>Esc</kbd> Back</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" onclick="downloadXrayCsv()">Download Xray CSV</button>
+            <button type="button" onclick="copyXrayImportConfig()">${state.exportConfigCopied ? '✓ Copied JSON' : 'Copy Config JSON'}</button>
+            <button type="button" class="primary" onclick="downloadProjectXrayImportConfig()">Download Import Config (.json)</button>
+          </div>
+        `;
+      } else {
+        const csv = buildXrayCsv(state.tests, state.config, proj);
+        const defComp = (eff.defaultComponents || [])[0] || '';
+
+        bodyHtml = `
+          ${tabBar}
+          ${issues.length === 0
+            ? `<div class="banner ok"><span><strong>All checks passed.</strong> Ready for Xray Cloud Test Case Importer (${escHtml(eff.includeUtf8Bom ? 'UTF-8 BOM' : 'UTF-8')}, delimiter "${escHtml(eff.csvDelimiter)}", list delimiter "${escHtml(eff.listDelimiter)}").</span></div>`
+            : `<div class="banner ${errors.length ? 'err' : 'warn'}">
+                 <span><strong>${errors.length} error(s), ${warns.length} warning(s)</strong> found across your test cases.</span>
+                 ${(hasSpacedLabels || hasBadComponents || hasBadSummaries || hasMissingReqComps || hasPriorityIssues || hasTagIssues) ? `
+                   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                     ${hasPriorityIssues && (eff.priorities || []).length > 0 ? `
+                       <select id="export-fix-prio" style="padding:3px 6px" title="Fallback priority for unrecognized values">
+                         ${(eff.priorities || []).map(p => `<option value="${escHtml(p.value)}" ${String(eff.defaultPriority) === String(p.value) ? 'selected' : ''}>${escHtml(p.value)} → ${escHtml(p.csvValue || p.value)}</option>`).join('')}
+                       </select>
+                       <button type="button" onclick="fixInvalidPriorities(document.getElementById('export-fix-prio')?.value)">Fix Invalid Priorities</button>
+                     ` : ''}
+                     ${hasMissingReqComps && (eff.components || []).length > 0 ? `
+                       <select id="export-fill-comp" style="padding:3px 6px">
+                         ${(eff.components || []).map(c => `<option value="${escHtml(c)}" ${c === defComp ? 'selected' : ''}>${escHtml(c)}</option>`).join('')}
+                       </select>
+                       <button type="button" onclick="fillMissingComponents(document.getElementById('export-fill-comp')?.value)">Fill Missing Components</button>
+                     ` : ''}
+                     ${hasBadSummaries ? `
+                       <button type="button" onclick="fixSummaryFormatting()">Clean Summaries</button>
+                     ` : ''}
+                     ${hasSpacedLabels ? `
+                       <button type="button" onclick="fixSpacedLabels('_')">Sanitize Labels → _</button>
+                       <button type="button" onclick="fixSpacedLabels('-')">Sanitize Labels → -</button>
+                     ` : ''}
+                     ${hasBadComponents ? `
+                       <button type="button" onclick="fixComponentFormatting()">Clean Components</button>
+                     ` : ''}
+                     ${hasTagIssues ? `
+                       <button type="button" onclick="fixUnknownTagsToConfig()">Add Unknown Tags to Allowed Config</button>
+                       <button type="button" onclick="stripUnknownTagsFromTests()">Strip Unknown Tags</button>
+                     ` : ''}
+                   </div>
+                 ` : ''}
+               </div>`
+          }
+
+          <div class="section-box" style="padding:8px 10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <span style="font-weight:700;font-size:12px">Priority → Jira CSV Mapping</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                ${(eff.priorities || []).map((p, idx) => `
+                  <label style="display:flex;align-items:center;gap:4px">
+                    <span class="prio-badge ${prioClass(p.value)}">${escHtml(p.value)}</span>
+                    <span class="muted">→</span>
+                    <input
+                      type="text"
+                      class="mono"
+                      value="${escHtml(p.csvValue || p.value)}"
+                      placeholder="Prio ${escHtml(p.value)}"
+                      style="width:96px;padding:3px 6px"
+                      oninput="updatePriorityCsvValue(${idx}, this.value)"
+                      title="Exact Jira Priority name exported to CSV for Priority ${escHtml(p.value)}"
+                    />
+                  </label>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+
+          ${issues.length > 0 ? `
+            <div style="display:flex;flex-direction:column;gap:4px;max-height:120px;overflow-y:auto">
+              ${issues.map(iss => `
+                <button type="button" class="list-item" onclick="switchTest(${iss.testIdx});closeModal('Jumped to ${escHtml(iss.testId)}')">
+                  <span style="color:var(${iss.severity === 'error' ? '--error' : '--warning'})">${escHtml(iss.message)}</span>
+                  <span class="muted">Jump →</span>
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          <pre id="export-csv-preview" class="code-box">${escHtml(csv)}</pre>
+        `;
+
+        footHtml = `
+          <div class="hints">
+            <span><kbd>c</kbd> Copy CSV</span>
+            <span><kbd>d</kbd> Download CSV</span>
+            <span><kbd>Esc</kbd> Back</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" onclick="downloadSuiteJson()">Save Draft (.json)</button>
+            <button type="button" onclick="downloadProjectXrayImportConfig()">Download Import Config (.json)</button>
+            <button type="button" onclick="copyXrayCsv()">${state.exportCopied ? '✓ Copied' : 'Copy CSV'}</button>
+            <button type="button" class="primary" onclick="downloadXrayCsv()">Download Xray CSV</button>
+          </div>
+        `;
+      }
 
       return `
         <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Xray Cloud Export and Validation">
           <div class="modal-card wide">
             <div class="modal-head">
-              <span class="modal-title">Xray Cloud CSV Validation &amp; Export (${state.tests.length} tests)</span>
+              <span class="modal-title">Xray Cloud CSV &amp; Import Config (${state.tests.length} tests)</span>
               <button type="button" onclick="closeModal('Closed export preview')">Close <kbd>Esc</kbd></button>
             </div>
-            <div class="modal-body">
-              ${issues.length === 0
-                ? `<div class="banner ok"><span><strong>All checks passed.</strong> Ready for Xray Cloud Test Case Importer (${escHtml(state.config.includeUtf8Bom ? 'UTF-8 BOM' : 'UTF-8')}, delimiter "${escHtml(state.config.csvDelimiter)}", list delimiter "${escHtml(state.config.listDelimiter)}").</span></div>`
-                : `<div class="banner ${errors.length ? 'err' : 'warn'}">
-                     <span><strong>${errors.length} error(s), ${warns.length} warning(s)</strong> found across your test cases.</span>
-                     ${(hasSpacedLabels || hasBadComponents || hasBadSummaries || hasMissingReqComps || hasPriorityIssues || hasTagIssues) ? `
-                       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                         ${hasPriorityIssues && (state.config.priorities || []).length > 0 ? `
-                           <select id="export-fix-prio" style="padding:3px 6px" title="Fallback priority for unrecognized values">
-                             ${(state.config.priorities || []).map(p => `<option value="${escHtml(p.value)}" ${String(state.config.defaultPriority) === String(p.value) ? 'selected' : ''}>${escHtml(p.value)} → ${escHtml(p.csvValue || p.value)}</option>`).join('')}
-                           </select>
-                           <button type="button" onclick="fixInvalidPriorities(document.getElementById('export-fix-prio')?.value)">Fix Invalid Priorities</button>
-                         ` : ''}
-                         ${hasMissingReqComps && (state.config.components || []).length > 0 ? `
-                           <select id="export-fill-comp" style="padding:3px 6px">
-                             ${(state.config.components || []).map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('')}
-                           </select>
-                           <button type="button" onclick="fillMissingComponents(document.getElementById('export-fill-comp')?.value)">Fill Missing Components</button>
-                         ` : ''}
-                         ${hasBadSummaries ? `
-                           <button type="button" onclick="fixSummaryFormatting()">Clean Summaries</button>
-                         ` : ''}
-                         ${hasSpacedLabels ? `
-                           <button type="button" onclick="fixSpacedLabels('_')">Sanitize Labels → _</button>
-                           <button type="button" onclick="fixSpacedLabels('-')">Sanitize Labels → -</button>
-                         ` : ''}
-                         ${hasBadComponents ? `
-                           <button type="button" onclick="fixComponentFormatting()">Clean Components</button>
-                         ` : ''}
-                         ${hasTagIssues ? `
-                           <button type="button" onclick="fixUnknownTagsToConfig()">Add Unknown Tags to Central Config</button>
-                           <button type="button" onclick="stripUnknownTagsFromTests()">Strip Unknown Tags</button>
-                         ` : ''}
-                       </div>
-                     ` : ''}
-                   </div>`
-              }
-
-              <div class="section-box" style="padding:8px 10px">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                  <span style="font-weight:700;font-size:12px">Priority → Jira CSV Mapping</span>
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                    ${(state.config.priorities || []).map((p, idx) => `
-                      <label style="display:flex;align-items:center;gap:4px">
-                        <span class="prio-badge ${prioClass(p.value)}">${escHtml(p.value)}</span>
-                        <span class="muted">→</span>
-                        <input
-                          type="text"
-                          class="mono"
-                          value="${escHtml(p.csvValue || p.value)}"
-                          placeholder="Prio ${escHtml(p.value)}"
-                          style="width:96px;padding:3px 6px"
-                          oninput="updatePriorityCsvValue(${idx}, this.value)"
-                          title="Exact Jira Priority name exported to CSV for Priority ${escHtml(p.value)}"
-                        />
-                      </label>
-                    `).join('')}
-                  </div>
-                </div>
-              </div>
-
-              ${issues.length > 0 ? `
-                <div style="display:flex;flex-direction:column;gap:4px;max-height:120px;overflow-y:auto">
-                  ${issues.map(iss => `
-                    <button type="button" class="list-item" onclick="switchTest(${iss.testIdx});closeModal('Jumped to ${escHtml(iss.testId)}')">
-                      <span style="color:var(${iss.severity === 'error' ? '--error' : '--warning'})">${escHtml(iss.message)}</span>
-                      <span class="muted">Jump →</span>
-                    </button>
-                  `).join('')}
-                </div>
-              ` : ''}
-
-              <pre id="export-csv-preview" class="code-box">${escHtml(csv)}</pre>
-            </div>
-            <div class="modal-foot">
-              <div class="hints">
-                <span><kbd>c</kbd> Copy CSV</span>
-                <span><kbd>d</kbd> Download CSV</span>
-                <span><kbd>Esc</kbd> Back</span>
-              </div>
-              <div style="display:flex;gap:6px">
-                <button type="button" onclick="downloadSuiteJson()">Save Draft (.json)</button>
-                <button type="button" onclick="copyXrayCsv()">${state.exportCopied ? '✓ Copied' : 'Copy CSV'}</button>
-                <button type="button" class="primary" onclick="downloadXrayCsv()">Download Xray CSV</button>
-              </div>
-            </div>
+            <div class="modal-body">${bodyHtml}</div>
+            <div class="modal-foot">${footHtml}</div>
           </div>
         </div>
       `;
@@ -5855,7 +6442,7 @@
           <div class="banner ok">
             <div>
               <strong>Connected folder: ${escHtml(state.dirHandle.name)}</strong>
-              <div class="muted" style="font-size:12px">Writes <span class="mono">central-config.json</span>, <span class="mono">&lt;project&gt;.json</span>${state.config.autoWriteCsvToFolder ? ', and <span class="mono">&lt;project&gt;.xray.csv</span>' : ''} directly to disk.</div>
+              <div class="muted" style="font-size:12px">Writes <span class="mono">central-config.json</span>, <span class="mono">&lt;project&gt;.json</span>${state.config.autoWriteCsvToFolder ? ', <span class="mono">&lt;project&gt;.xray.csv</span>, and <span class="mono">&lt;project&gt;.xray-import-config.json</span>' : ''} directly to disk.</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
               <button type="button" onclick="rescanConnectedFolder()">Rescan <kbd>f</kbd></button>
@@ -5890,19 +6477,95 @@
       }
 
       const draftReq = normalizeRequiredFields(pm.draftRequiredFields);
+      const draftFc = pm.draftFieldConfig || {
+        priorities: deepClone(state.config.priorities || []),
+        defaultPriority: state.config.defaultPriority || '2',
+        components: [...(state.config.components || [])],
+        defaultComponents: []
+      };
+      const draftPrios = draftFc.priorities || [];
+      const draftComps = draftFc.components || [];
+      const draftDefComp = (draftFc.defaultComponents || [])[0] || '';
       const formBox = (pm.submode === 'new' || pm.submode === 'rename')
         ? `
-          <div class="section-box" style="border-color:var(--primary)">
-            <div style="font-weight:700">${pm.submode === 'new' ? 'Create New Project' : 'Project Settings'}</div>
-            <div style="display:grid;grid-template-columns:1fr 140px auto auto;gap:8px;align-items:center">
+          <div class="section-box" style="border-color:var(--primary);gap:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="font-weight:700">${pm.submode === 'new' ? 'Create New Project' : 'Project Settings'}</div>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="primary" onclick="submitProjectForm()">${pm.submode === 'new' ? 'Create Project' : 'Save'} <kbd>Enter</kbd></button>
+                <button type="button" onclick="state.projectsModal.submode='list';render(true)">Cancel <kbd>Esc</kbd></button>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 150px;gap:8px;align-items:center">
               <input id="proj-name-input" type="text" value="${escHtml(pm.draftName)}" placeholder="Project name (e.g. Checkout Redesign)" />
               <input id="proj-key-input" type="text" value="${escHtml(pm.draftKey)}" placeholder="Jira key (SHOP)" class="mono" />
-              <button type="button" class="primary" onclick="submitProjectForm()">Save <kbd>Enter</kbd></button>
-              <button type="button" onclick="state.projectsModal.submode='list';render(true)">Cancel <kbd>Esc</kbd></button>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px;font-size:12px">
-              <span class="muted" style="font-weight:600">Required in Jira:</span>
-              ${PROJECT_REQUIRED_FIELD_DEFS.map(f => `
+
+            <div class="two-col">
+              <div class="section-box" style="background:var(--bg)">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+                  <strong style="font-size:12.5px">Available Priorities &amp; Default</strong>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:12px">
+                      <input id="proj-req-priority" type="checkbox" ${draftReq.priority ? 'checked' : ''} />
+                      <span>Required in Jira</span>
+                    </label>
+                    <button type="button" onclick="addProjectDraftPriority()" style="padding:2px 7px;font-size:11.5px">+ Add</button>
+                  </div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;max-height:130px;overflow-y:auto">
+                  ${draftPrios.map((p, idx) => `
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <input id="proj-prio-val-${idx}" type="text" class="mono" value="${escHtml(p.value)}" style="width:46px;text-align:center" title="Shortcut key (e.g. 1, 2, 3)" />
+                      <input id="proj-prio-csv-${idx}" type="text" value="${escHtml(p.csvValue || p.label || p.value)}" placeholder="Jira Priority Name" style="flex:1" title="Exact Jira Priority value exported to CSV" />
+                      <button type="button" onclick="removeProjectDraftPriority(${idx})" ${draftPrios.length <= 1 ? 'disabled' : ''} style="padding:2px 7px" title="Remove priority">×</button>
+                    </div>
+                  `).join('')}
+                </div>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px">
+                  <span class="muted">Default Priority for new tests</span>
+                  <select id="proj-default-prio">
+                    ${draftPrios.map(p => `<option value="${escHtml(p.value)}" ${String(draftFc.defaultPriority) === String(p.value) ? 'selected' : ''}>${escHtml(p.value)} — ${escHtml(p.csvValue || p.label || p.value)}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+
+              <div class="section-box" style="background:var(--bg)">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+                  <strong style="font-size:12.5px">Components (Available &amp; Default)</strong>
+                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:12px">
+                    <input id="proj-req-components" type="checkbox" ${draftReq.components ? 'checked' : ''} />
+                    <span>Required in Jira</span>
+                  </label>
+                </div>
+                <div style="display:flex;gap:6px">
+                  <input id="proj-add-comp" type="text" value="${escHtml(pm.draftCompInput || '')}" placeholder="Add component (e.g. Checkout)..." style="flex:1" />
+                  <button type="button" onclick="addProjectDraftComponent()">Add</button>
+                </div>
+                <div class="chip-row" style="max-height:92px;overflow-y:auto">
+                  ${draftComps.length > 0
+                    ? draftComps.map(c => `
+                        <span class="chip comp">
+                          ${escHtml(c)}
+                          <button type="button" onclick="removeProjectDraftComponent('${escHtml(c).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}')" style="padding:0 3px;border:none;background:transparent;color:inherit" title="Remove component">×</button>
+                        </span>
+                      `).join('')
+                    : '<span class="faint" style="font-size:12px">No components configured yet</span>'}
+                </div>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px">
+                  <span class="muted">Default Component for new tests</span>
+                  <select id="proj-default-comp">
+                    <option value="">(None)</option>
+                    ${draftComps.map(c => `<option value="${escHtml(c)}" ${draftDefComp === c ? 'selected' : ''}>${escHtml(c)}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px">
+              <span class="muted" style="font-weight:600">Also Required in Jira:</span>
+              ${PROJECT_REQUIRED_FIELD_DEFS.filter(f => f.key !== 'priority' && f.key !== 'components').map(f => `
                 <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
                   <input id="proj-req-${f.key}" type="checkbox" ${draftReq[f.key] ? 'checked' : ''} />
                   <span>${escHtml(f.label)}</span>
@@ -5928,7 +6591,12 @@
                 ${state.projects.map((p, idx) => {
                   const isActive = idx === state.activeProjectIdx;
                   const hl = idx === pm.idx;
+                  const effP = getEffectiveConfig(state.config, p);
                   const reqList = PROJECT_REQUIRED_FIELD_DEFS.filter(f => p.requiredFields && p.requiredFields[f.key]).map(f => f.label);
+                  const hasCustomFc = !!(p.fieldConfig && (Array.isArray(p.fieldConfig.priorities) || p.fieldConfig.defaultPriority || Array.isArray(p.fieldConfig.components) || (p.fieldConfig.defaultComponents && p.fieldConfig.defaultComponents.length > 0)));
+                  const defPrioObj = (effP.priorities || []).find(pr => String(pr.value) === String(effP.defaultPriority));
+                  const defPrioStr = defPrioObj ? (defPrioObj.csvValue || defPrioObj.value) : effP.defaultPriority;
+                  const defCompStr = (effP.defaultComponents || [])[0] || '';
                   return `
                     <div
                       id="proj-item-${idx}"
@@ -5942,11 +6610,13 @@
                         <span style="font-weight:700">${escHtml(p.name)}</span>
                         ${p.jiraProjectKey ? `<span class="chip comp mono">${escHtml(p.jiraProjectKey)}</span>` : ''}
                         ${reqList.length > 0 ? `<span class="chip label" title="Required fields in Jira">Req: ${escHtml(reqList.join(', '))}</span>` : ''}
+                        ${hasCustomFc ? `<span class="chip comp" title="Default priority &amp; component for new tests">Def: ${escHtml(defPrioStr)}${defCompStr ? ' · ' + escHtml(defCompStr) : ''}</span>` : ''}
                         <span class="mono faint" style="font-size:12px">${escHtml(p.fileName)}</span>
                       </div>
                       <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                         <span class="muted">${(p.tests || []).length} test(s)</span>
-                        <button type="button" onclick="event.stopPropagation();state.projectsModal.idx=${idx};startProjectForm('rename')" title="Edit project name, Jira key &amp; required fields (r)">Settings</button>
+                        <button type="button" onclick="event.stopPropagation();downloadProjectXrayImportConfig(${idx})" title="Download Jira Xray Cloud import config JSON for this project">Import Config</button>
+                        <button type="button" onclick="event.stopPropagation();state.projectsModal.idx=${idx};startProjectForm('rename')" title="Edit project name, Jira key, priorities &amp; components (r)">Settings</button>
                         ${hl ? '<kbd>Enter</kbd>' : ''}
                       </div>
                     </div>
@@ -5981,35 +6651,145 @@
       const pm = state.projectsModal;
       const proj = state.projects[pm.idx];
       pm.submode = submode;
+      pm.draftCompInput = '';
       if (submode === 'rename' && proj) {
         pm.draftName = proj.name;
         pm.draftKey = proj.jiraProjectKey || '';
         pm.draftRequiredFields = normalizeRequiredFields(proj.requiredFields);
+        const eff = getEffectiveConfig(state.config, proj);
+        pm.draftFieldConfig = {
+          priorities: deepClone(eff.priorities || []),
+          defaultPriority: eff.defaultPriority || '2',
+          components: [...(eff.components || [])],
+          defaultComponents: [...(eff.defaultComponents || [])]
+        };
       } else {
         pm.draftName = '';
         pm.draftKey = '';
         pm.draftRequiredFields = normalizeRequiredFields({});
+        pm.draftFieldConfig = {
+          priorities: deepClone(state.config.priorities || []),
+          defaultPriority: state.config.defaultPriority || '2',
+          components: [...(state.config.components || [])],
+          defaultComponents: []
+        };
       }
       render(true);
     }
 
-    function submitProjectForm() {
-      const nameVal = document.getElementById('proj-name-input')?.value || '';
-      const keyVal = document.getElementById('proj-key-input')?.value || '';
-      const reqFields = {};
+    function syncProjectDraftFromDom() {
+      const pm = state.projectsModal;
+      const nameEl = document.getElementById('proj-name-input');
+      const keyEl = document.getElementById('proj-key-input');
+      const addCompEl = document.getElementById('proj-add-comp');
+      if (nameEl) pm.draftName = nameEl.value;
+      if (keyEl) pm.draftKey = keyEl.value;
+      if (addCompEl) pm.draftCompInput = addCompEl.value;
+
+      const reqFields = normalizeRequiredFields(pm.draftRequiredFields);
       PROJECT_REQUIRED_FIELD_DEFS.forEach(f => {
         const el = document.getElementById(`proj-req-${f.key}`);
-        reqFields[f.key] = !!(el && el.checked);
+        if (el) reqFields[f.key] = !!el.checked;
       });
+      pm.draftRequiredFields = reqFields;
+
+      if (!pm.draftFieldConfig) return;
+      const df = pm.draftFieldConfig;
+      const nextPrios = [];
+      (df.priorities || []).forEach((p, idx) => {
+        const vEl = document.getElementById(`proj-prio-val-${idx}`);
+        const cEl = document.getElementById(`proj-prio-csv-${idx}`);
+        const val = vEl ? vEl.value.trim() : String(p.value || '').trim();
+        const csvVal = cEl ? cEl.value.trim() : String(p.csvValue || p.label || val).trim();
+        if (!val) return;
+        const finalCsv = csvVal || val;
+        nextPrios.push({
+          value: val,
+          label: finalCsv === val ? val : `${val} — ${finalCsv}`,
+          csvValue: finalCsv
+        });
+      });
+      if (nextPrios.length > 0) df.priorities = nextPrios;
+
+      const defPrioEl = document.getElementById('proj-default-prio');
+      if (defPrioEl && defPrioEl.value) df.defaultPriority = defPrioEl.value;
+
+      const defCompEl = document.getElementById('proj-default-comp');
+      if (defCompEl) {
+        const dc = defCompEl.value.trim();
+        df.defaultComponents = dc ? [dc] : [];
+      }
+    }
+
+    function addProjectDraftPriority() {
+      syncProjectDraftFromDom();
+      const df = state.projectsModal.draftFieldConfig;
+      if (!df) return;
+      const used = new Set((df.priorities || []).map(p => String(p.value)));
+      let n = (df.priorities || []).length + 1;
+      while (used.has(String(n))) n++;
+      const val = String(n);
+      const csvVal = 'Prio ' + val;
+      df.priorities.push({ value: val, label: `${val} — ${csvVal}`, csvValue: csvVal });
+      const newIdx = df.priorities.length - 1;
+      render(false);
+      document.getElementById(`proj-prio-csv-${newIdx}`)?.focus();
+    }
+
+    function removeProjectDraftPriority(idx) {
+      syncProjectDraftFromDom();
+      const df = state.projectsModal.draftFieldConfig;
+      if (!df || (df.priorities || []).length <= 1) return;
+      df.priorities.splice(idx, 1);
+      if (!df.priorities.some(p => String(p.value) === String(df.defaultPriority))) {
+        df.defaultPriority = String(df.priorities[0].value);
+      }
+      render(false);
+    }
+
+    function addProjectDraftComponent() {
+      syncProjectDraftFromDom();
+      const pm = state.projectsModal;
+      const df = pm.draftFieldConfig;
+      if (!df) return;
+      const val = String(pm.draftCompInput || '').trim();
+      if (!val) return;
+      df.components = dedupeStrings([...(df.components || []), val]);
+      pm.draftCompInput = '';
+      render(false);
+      document.getElementById('proj-add-comp')?.focus();
+    }
+
+    function removeProjectDraftComponent(comp) {
+      syncProjectDraftFromDom();
+      const df = state.projectsModal.draftFieldConfig;
+      if (!df) return;
+      df.components = (df.components || []).filter(c => c !== comp);
+      df.defaultComponents = (df.defaultComponents || []).filter(c => c !== comp);
+      render(false);
+    }
+
+    function submitProjectForm() {
+      syncProjectDraftFromDom();
+      const pm = state.projectsModal;
+      const nameVal = pm.draftName || '';
+      const keyVal = pm.draftKey || '';
+      const reqFields = pm.draftRequiredFields;
       if (!nameVal.trim()) {
         setStatus('Project name cannot be empty', 'warn');
         render(true);
         return;
       }
-      if (state.projectsModal.submode === 'new') {
-        createProject(nameVal, keyVal, reqFields);
-      } else if (state.projectsModal.submode === 'rename') {
-        renameProject(state.projectsModal.idx, nameVal, keyVal, reqFields);
+      const fieldCfg = normalizeProjectFieldConfig(pm.draftFieldConfig, state.config);
+      if (!fieldCfg.priorities || fieldCfg.priorities.length === 0) {
+        setStatus('At least 1 Priority value is required', 'warn');
+        render(true);
+        return;
+      }
+      if (pm.submode === 'new') {
+        createProject(nameVal, keyVal, reqFields, fieldCfg);
+      } else if (pm.submode === 'rename') {
+        renameProject(pm.idx, nameVal, keyVal, reqFields, fieldCfg);
       }
     }
 
@@ -6326,6 +7106,15 @@
               pm.submode = 'list';
               render(true);
             } else if (key === 'Enter') {
+              const activeEl = document.activeElement;
+              if (activeEl && activeEl.id === 'proj-add-comp') {
+                e.preventDefault();
+                addProjectDraftComponent();
+                return;
+              }
+              if (activeEl && (activeEl.tagName === 'BUTTON' || activeEl.tagName === 'SELECT')) {
+                return;
+              }
               e.preventDefault();
               submitProjectForm();
             }
@@ -6428,12 +7217,16 @@
           return;
         }
         if (state.modal === 'export') {
+          const tag = document.activeElement?.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
           if (lower === 'c' && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
-            copyXrayCsv();
+            if (state.exportTab === 'config') copyXrayImportConfig();
+            else copyXrayCsv();
           } else if (lower === 'd' && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
-            downloadXrayCsv();
+            if (state.exportTab === 'config') downloadProjectXrayImportConfig();
+            else downloadXrayCsv();
           }
           return;
         }
@@ -6510,7 +7303,7 @@
       }
       else if (key === 'Enter' || key === 'F2') { e.preventDefault(); startCellEdit(); }
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && lower === 'v') { e.preventDefault(); setUiMode(isExpert ? 'simple' : 'expert'); }
-      else if ((key === '1' || key === '2' || key === '3') && isExpert) { e.preventDefault(); setPriorityValue(key); }
+      else if (/^[1-9]$/.test(key) && isExpert && (activeConfig().priorities || []).some(p => String(p.value) === key)) { e.preventDefault(); setPriorityValue(key); }
       else if (lower === 'p' && isExpert) { e.preventDefault(); cyclePriority(); }
       else if (lower === 'l' && isExpert) { e.preventDefault(); openPicker('labels'); }
       else if (lower === 'c' && isExpert) { e.preventDefault(); openPicker('components'); }
